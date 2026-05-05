@@ -32,10 +32,10 @@ import {
 } from "../inputs";
 import { Recurrence_2024_06_14 } from "../inputs";
 import { BookerLayouts_2024_06_14 } from "../inputs/booker-layouts.input";
-import type { BookingLimitsCount_2024_06_14 } from "../inputs/booking-limits-count.input";
-import type { ConfirmationPolicy_2024_06_14 } from "../inputs/confirmation-policy.input";
+import { BookingLimitsCount_2024_06_14, BaseBookingLimitsCount_2024_06_14 } from "../inputs/booking-limits-count.input";
+import { ConfirmationPolicy_2024_06_14, BaseConfirmationPolicy_2024_06_14 } from "../inputs/confirmation-policy.input";
 import { DestinationCalendar_2024_06_14 } from "../inputs/destination-calendar.input";
-import type { Disabled_2024_06_14 } from "../inputs/disabled.input";
+import { Disabled_2024_06_14 } from "../inputs/disabled.input";
 import { EmailSettings_2024_06_14 } from "../inputs/email-settings.input";
 import {
   EmailDefaultFieldOutput_2024_06_14,
@@ -181,6 +181,9 @@ class EventTypeTeam {
   TextAreaFieldOutput_2024_06_14,
   TextFieldOutput_2024_06_14,
   BaseBookingLimitsDuration_2024_06_14,
+  BaseBookingLimitsCount_2024_06_14,
+  BaseConfirmationPolicy_2024_06_14,
+  Disabled_2024_06_14,
   BusinessDaysWindow_2024_06_14,
   CalendarDaysWindow_2024_06_14,
   RangeWindow_2024_06_14,
@@ -349,7 +352,12 @@ class BaseEventTypeOutput_2024_06_14 {
   scheduleId!: number | null;
 
   @IsOptional()
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    oneOf: [
+      { $ref: getSchemaPath(BaseBookingLimitsCount_2024_06_14) },
+      { $ref: getSchemaPath(Disabled_2024_06_14) }
+    ]
+  })
   bookingLimitsCount?: BookingLimitsCount_2024_06_14;
 
   @IsOptional()
@@ -363,7 +371,12 @@ class BaseEventTypeOutput_2024_06_14 {
   onlyShowFirstAvailableSlot?: boolean;
 
   @IsOptional()
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    oneOf: [
+      { $ref: getSchemaPath(BaseBookingLimitsDuration_2024_06_14) },
+      { $ref: getSchemaPath(Disabled_2024_06_14) }
+    ]
+  })
   bookingLimitsDuration?: BookingLimitsDuration_2024_06_14;
 
   @IsOptional()
@@ -385,7 +398,12 @@ class BaseEventTypeOutput_2024_06_14 {
   bookerLayouts?: BookerLayouts_2024_06_14;
 
   @IsOptional()
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    oneOf: [
+      { $ref: getSchemaPath(BaseConfirmationPolicy_2024_06_14) },
+      { $ref: getSchemaPath(Disabled_2024_06_14) }
+    ]
+  })
   confirmationPolicy?: ConfirmationPolicy_2024_06_14;
 
   @IsOptional()

@@ -401,6 +401,16 @@ export class BaseCreateEventTypeInput {
       { $ref: getSchemaPath(Disabled_2024_06_14) },
     ],
   })
+  @Transform(({ value }) => {
+    if (value && typeof value === "object") {
+      if ("type" in value) {
+        return Object.assign(new BaseConfirmationPolicy_2024_06_14(), value);
+      } else if ("disabled" in value) {
+        return Object.assign(new Disabled_2024_06_14(), value);
+      }
+    }
+    return value;
+  })
   @Type(() => Object)
   confirmationPolicy?: ConfirmationPolicy_2024_06_14;
 

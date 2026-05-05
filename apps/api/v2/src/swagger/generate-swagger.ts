@@ -2,6 +2,7 @@ import { getEnv } from "@/env";
 import { Logger } from "@nestjs/common";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { SwaggerModule, DocumentBuilder } from "@nestjs/swagger";
+import { patchNestJsSwagger } from "nestjs-zod";
 import type {
   PathItemObject,
   PathsObject,
@@ -23,6 +24,7 @@ export async function generateSwaggerForApp(app: NestExpressApplication<Server>)
   logger.log(`Generating Swagger documentation...\n`);
 
   const config = new DocumentBuilder().setTitle("Cal.diy API v2").build();
+  patchNestJsSwagger();
   const document = SwaggerModule.createDocument(app, config);
   document.paths = groupAndSortPathsByFirstTag(document.paths);
 
