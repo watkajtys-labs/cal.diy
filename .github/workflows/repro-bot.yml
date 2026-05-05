@@ -1,0 +1,203 @@
+name: Automated Repro Validation Bot
+
+on:
+  issues:
+    types: [opened, edited, labeled]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  validate-repro:
+    runs-on: ubuntu-latest
+    if: >-
+      (
+        github.event_name == 'issues' && 
+        contains(github.event.issue.labels.*.name, 'needs-repro-validation') && 
+        (github.event.action == 'opened' || github.event.action == 'edited' || github.event.action == 'labeled')
+      ) ||
+      (
+        github.event_name == 'issue_comment' && 
+        contains(github.event.issue.labels.*.name, 'needs-repro-validation') && 
+        contains(github.event.comment.body, '/repro-bot run')
+      )
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: cal-saml
+        ports:
+          - 5450:5432
+          
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Setup Node
+        uses: actions/setup-node@v3
+        with:
+          node-version: 18
+          cache: 'yarn'
+
+      - name: Install dependencies
+        run: yarn install
+
+      - name: Extract Playwright Script
+        id: extract
+        uses: actions/github-script@v6
+        with:
+          script: |
+            const fs = require('fs');
+            const { issue, comment } = context.payload;
+            const body = comment ? comment.body : issue.body;
+            
+            if (context.eventName === 'issue_comment' && !body.includes('/repro-bot run')) {
+              console.log('No run command found.');
+              core.setOutput('found_script', 'false');
+              return;
+            }
+            
+            let scriptBody = body;
+            if (context.eventName === 'issue_comment' && body.trim() === '/repro-bot run') {
+              scriptBody = issue.body;
+            } else if (context.eventName === 'issue_comment') {
+              scriptBody = issue.body + '\n\n' + body;
+            }
+            
+            const blocks = [...scriptBody.matchAll(/```(?:javascript|typescript|ts|js)\n([\s\S]*?)```/gi)];
+            let scriptContent = null;
+            for (const block of blocks) {
+              if (block[1].includes('playwright') || block[1].includes('@playwright/test') || block[1].includes('test(')) {
+                scriptContent = block[1];
+                break;
+              }
+            }
+            
+            if (scriptContent) {
+              fs.mkdirSync('apps/web/playwright', { recursive: true });
+              fs.writeFileSync('apps/web/playwright/repro.e2e.ts', scriptContent);
+              core.setOutput('found_script', 'true');
+            } else {
+              core.setOutput('found_script', 'false');
+              const isCommentTrigger = context.eventName === 'issue_comment' && body.includes('/repro-bot run');
+              const isIssueTrigger = context.eventName === 'issues';
+              if (isCommentTrigger || isIssueTrigger) {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  body: "⚠️ I couldn't find a valid Playwright script block to execute. Please provide a script inside a ` ```javascript ` or ` ```typescript ` block containing Playwright tests."
+                });
+              }
+            }
+
+      - name: Setup Environment Variables
+        if: steps.extract.outputs.found_script == 'true'
+        run: |
+          echo "NEXT_PUBLIC_WEBAPP_URL=http://localhost:3000" >> .env
+          echo "NEXT_PUBLIC_WEBSITE_URL=http://localhost:3000" >> .env
+          echo "NEXT_PUBLIC_API_V2_URL=http://localhost:5555/api/v2" >> .env
+          echo "NEXTAUTH_SECRET=secret" >> .env
+          echo "NEXTAUTH_URL=http://localhost:3000/api/auth" >> .env
+          echo "CALENDSO_ENCRYPTION_KEY=8b06b025f385ceb532d0c15985040e32" >> .env
+          echo "DATABASE_URL=postgresql://postgres:@localhost:5450/cal-saml" >> .env
+
+      - name: Seed Database
+        if: steps.extract.outputs.found_script == 'true'
+        env:
+          DATABASE_URL: postgresql://postgres:@localhost:5450/cal-saml
+        run: |
+          yarn workspace @calcom/prisma generate
+          yarn workspace @calcom/prisma db-push
+          yarn db-seed
+
+      - name: Build Project
+        if: steps.extract.outputs.found_script == 'true'
+        env:
+          DATABASE_URL: postgresql://postgres:@localhost:5450/cal-saml
+          CI: true
+        run: yarn build
+
+      - name: Run Repro Script
+        if: steps.extract.outputs.found_script == 'true'
+        id: run-playwright
+        env:
+          DATABASE_URL: postgresql://postgres:@localhost:5450/cal-saml
+          CI: true
+        run: |
+          yarn playwright install --with-deps chromium
+          
+          set +e
+          timeout 5m yarn playwright test apps/web/playwright/repro.e2e.ts --project=@calcom/web > test-output.log 2>&1
+          EXIT_CODE=$?
+          set -e
+          
+          if [ $EXIT_CODE -ne 0 ]; then
+            echo "test_failed=true" >> $GITHUB_ENV
+            if [ $EXIT_CODE -eq 124 ]; then
+              echo "test_timeout=true" >> $GITHUB_ENV
+            fi
+            if ! grep -qi "running .* tests" test-output.log && grep -qiE "SyntaxError|Error:" test-output.log; then
+              echo "syntax_error=true" >> $GITHUB_ENV
+            fi
+          fi
+          
+          cat test-output.log
+
+      - name: Upload Artifacts
+        if: env.test_failed == 'true' && steps.extract.outputs.found_script == 'true'
+        uses: actions/upload-artifact@v3
+        with:
+          name: repro-artifacts
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+
+      - name: Report Results
+        if: steps.extract.outputs.found_script == 'true'
+        uses: actions/github-script@v6
+        with:
+          script: |
+            const fs = require('fs');
+            const { issue } = context.payload;
+            const testFailed = process.env.test_failed === 'true';
+            const syntaxError = process.env.syntax_error === 'true';
+            const testTimeout = process.env.test_timeout === 'true';
+            
+            let commentBody = '';
+            let labelToAdd = '';
+            
+            if (testTimeout) {
+              commentBody = `### ⏳ Status: Timeout\n\nThe provided script exceeded the 5-minute execution limit. Please simplify your script and use \`/repro-bot run\` to try again.`;
+              labelToAdd = 'Status: Error';
+            } else if (syntaxError) {
+              const log = fs.readFileSync('test-output.log', 'utf8').substring(0, 1000);
+              commentBody = `### ❌ Status: Error\n\nThe provided script appears to have syntax errors or could not be run. Please check your script and use \`/repro-bot run\` to try again.\n\n\`\`\`\n${log}\n\`\`\``;
+              labelToAdd = 'Status: Error';
+            } else if (testFailed) {
+              commentBody = `### 🚨 Status: Reproduced (Failed)\n\nThe provided Playwright script successfully reproduced the issue in a clean environment. The test failed as expected.\n\nDebugging artifacts (screenshots/traces/logs) have been uploaded to the [GitHub Actions Run](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}).`;
+              labelToAdd = 'Status: Reproduced';
+            } else {
+              commentBody = `### ✅ Status: Passed\n\nThe provided Playwright script was executed in a clean environment and passed without any errors. We could not reproduce the issue. Please verify your script.`;
+              labelToAdd = 'Status: Cannot Reproduce';
+            }
+            
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              body: commentBody
+            });
+            
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              labels: [labelToAdd]
+            });
